@@ -1,1 +1,65 @@
-const CACHE='ckmyapps-chase76-v2';const FILES=['./','./index.html','./game.js','./manifest.webmanifest','./icon-192.png','./icon-512.png','./apple-touch-icon.png'];self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES.map(url=>new Request(url,{cache:"reload"})))).then(()=>self.skipWaiting())));self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('ckmyapps-chase76')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));self.addEventListener('fetch',e=>{if(e.request.method!=='GET')return;e.respondWith(caches.match(e.request).then(hit=>hit||fetch(e.request)))})
+'use strict';
+
+// Only this game's public static shell participates in offline caching.
+const scope = self.registration.scope;
+const prefix = 'ckmyapps:chase-76:pwa:' + encodeURIComponent(scope) + ':';
+const cacheName = prefix + 'v1';
+const assets = [
+  "index.html",
+  "manifest.webmanifest",
+  "game.js",
+  "icon-192.png",
+  "icon-512.png",
+  "apple-touch-icon.png"
+].map(path => new URL(path, scope).href);
+const assetSet = new Set(assets);
+const indexUrl = new URL('index.html', scope).href;
+
+self.addEventListener('install', event => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(cacheName);
+    await cache.addAll(assets.map(url => new Request(url, {cache: 'reload'})));
+    await self.skipWaiting();
+  })());
+});
+
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    const names = await caches.keys();
+    await Promise.all(names.filter(name => name.startsWith(prefix) && name !== cacheName)
+      .map(name => caches.delete(name)));
+    await self.clients.claim();
+  })());
+});
+
+async function networkFirst(request, key) {
+  let response;
+  try {
+    response = await fetch(request);
+  } catch (error) {
+    const cache = await caches.open(cacheName);
+    const fallback = await cache.match(key);
+    if (fallback) return fallback;
+    throw error;
+  }
+  if (response.status === 200 && !response.redirected && !response.headers.get('Cache-Control')?.includes('no-store')) {
+    try {
+      const cache = await caches.open(cacheName);
+      await cache.put(key, response.clone());
+    } catch {
+      // Cache quota or local storage failure must not stop ordinary online play.
+    }
+  }
+  return response;
+}
+
+self.addEventListener('fetch', event => {
+  const req = event.request;
+  if (req.method !== 'GET' || req.headers.has('range') || req.headers.has('authorization')) return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin || !url.href.startsWith(scope)) return;
+  // Exact allowlist: no payment, APIs, analytics, room data or cross-origin traffic.
+  const key = req.mode === 'navigate' && url.href === scope ? indexUrl :
+    assetSet.has(url.href) ? url.href : null;
+  if (key) event.respondWith(networkFirst(req, key));
+});
